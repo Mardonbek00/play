@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Turnir</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#0f1720);--card:var(--tg-theme-secondary-bg-color,#1a2532);
+--text:var(--tg-theme-text-color,#eef3f8);--hint:var(--tg-theme-hint-color,#8a9bad);
+--accent:var(--tg-theme-button-color,#2ea6ff);--on:var(--tg-theme-button-text-color,#fff)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font:15px/1.4 system-ui,sans-serif;padding-bottom:24px}
+nav{position:sticky;top:0;display:flex;gap:6px;overflow-x:auto;padding:10px;background:var(--bg)}
+nav button{flex:none;border:0;border-radius:18px;padding:8px 14px;background:var(--card);color:var(--text);font:inherit}
+nav button.on{background:var(--accent);color:var(--on)}
+main{padding:0 12px}
+h2{font-size:18px;margin:8px 0 12px}
+h3{font-size:12px;color:var(--hint);text-transform:uppercase;margin:0 0 8px}
+.card{background:var(--card);border-radius:12px;padding:10px 12px;margin-bottom:8px}
+.row{display:flex;justify-content:space-between;gap:10px;padding:2px 0}
+.card.row{padding:10px 12px}
+.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.win{font-weight:700}
+.hint{color:var(--hint);font-size:13px}
+.live{border:1px solid #ff4d4f}
+.bracket{display:flex;gap:10px;overflow-x:auto;padding-bottom:8px}
+.col{flex:0 0 190px;display:flex;flex-direction:column;justify-content:space-around}
+select{width:100%;padding:10px;border-radius:10px;border:0;background:var(--card);color:var(--text);font:inherit;margin-bottom:8px}
+.big{text-align:center;font-size:28px;font-weight:700}
+.btn{border:0;border-radius:10px;padding:10px 12px;background:var(--accent);color:var(--on);font:inherit}
+.btn.alt{background:var(--card);color:var(--text);border:1px solid var(--hint)}
+.btn.red{background:#d9363e;color:#fff}
+.btn:disabled{opacity:.5}
+.btns{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.btns .btn{flex:1}
+input,textarea{width:100%;padding:10px;border-radius:10px;border:1px solid var(--hint);background:var(--bg);color:var(--text);font:inherit}
+.score{display:flex;gap:8px;align-items:center;margin:8px 0}
+.score input{text-align:center}
+label.card{display:flex;gap:10px;align-items:center}
+label.card input{width:20px;height:20px}
+</style>
+</head>
+<body>
+<nav id="nav"></nav>
+<main id="main"><p class="hint">Yuklanmoqda…</p></main>
+<script>
+const tg = window.Telegram?.WebApp;
+tg?.ready(); tg?.expand();
+const TABS = {bracket:"📋 Jadval", cups:"🏆 Kuboklar", goals:"⚽ To'purarlar", h2h:"🤝 O'zaro", player:"👤 O'yinchi"};
+let D = null, tab = "bracket", pick = {a:null, b:null, p:null};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const empty = t => `<p class="hint">${t}</p>`;
+const nameOf = id => D.players.find(p => p.id === id)?.name ?? "?";
+
+function stage(r, total){
+  const left = total - r;
+  return ["Final","Yarim final","Chorak final"][left] ?? `1/${2 ** left} final`;
+}
+function matchCard(m){
+  const started = m.status === "live" || m.status === "finished";
+  const line = (n, s, side) => `<div class="row ${m.winner === side ? "win" : ""}">
+    <span class="name">${n ? esc(n) : "❔"}</span><span>${started ? s : ""}</span></div>`;
+  if (m.status === "bye") return `<div class="card">${line(m.p1, 0, 1)}<div class="hint">raqibsiz o'tdi</div></div>`;
+  return `<div class="card ${m.status === "live" ? "live" : ""}">${line(m.p1, m.s1, 1)}${line(m.p2, m.s2, 2)}
+    ${m.status === "live" ? '<div class="hint">🔴 jonli</div>' : ""}
+    ${m.pen ? '<div class="hint">penalti</div>' : ""}
+    ${m.time ? `<div class="hint">🕒 ${m.time}</div>` : ""}</div>`;
+}
+function table(rows, icon){
+  return rows.length ? rows.map((r, i) => `<div class="card row"><span class="name">${i + 1}. ${esc(r.name)}</span>
+    <b>${r.n} ${icon}</b></div>`).join("") : empty("Hali ma'lumot yo'q");
+}
+function options(selected){
+  return `<option value="">— o'yinchini tanlang —</option>` + D.players.map(p =>
+    `<option value="${p.id}" ${p.id === selected ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+}
+function statsOf(id){
+  const s = {games:0, wins:0, draws:0, losses:0, gf:0, ga:0};
+  for (const m of D.played) {
+    if (m.a !== id && m.b !== id) continue;
+    s.games++;
+    m.w === null ? s.draws++ : m.w === id ? s.wins++ : s.losses++;
+    s.gf += m.a === id ? m.s1 : m.s2;
+    s.ga += m.a === id ? m.s2 : m.s1;
+  }
+  return s;
+}
+
+// ---------- admin ----------
+const SECTIONS = {matches:"O'yinlar", players:"O'yinchilar", draw:"Yangi turnir", results:"Natijalar", cups:"Kuboklar", settings:"Sozlama"};
+let section = "matches", form = {}, selected = new Set(), manual = false, editing = null, busy = false;
+const btn = (label, act, extra = "", cls = "") =>
+  `<button class="btn ${cls}" data-act="${act}" ${extra} ${busy ? "disabled" : ""}>${label}</button>`;
+const field = (key, attrs = "") => `<input data-f="${key}" value="${esc(form[key] ?? "")}" ${attrs}>`;
+const scoreInputs = () => `<div class="score">${field("s1", 'type="number" min="0" max="99" inputmode="numeric"')}<b>:</b>
+  ${field("s2", 'type="number" min="0" max="99" inputmode="numeric"')}</div>`;
+const activePlayers = () => D.players.filter(p => p.active);
+const activeTournaments = () => D.tournaments.filter(t => t.status === "active");
+const openMatches = () => activeTournaments().flatMap(t => t.matches
+  .filter(m => ["pending","live"].includes(m.status) && m.p1 && m.p2)
+  .map(m => ({...m, tname: t.name})))
+  .sort((x, y) => (x.status === "live" ? 0 : 1) - (y.status === "live" ? 0 : 1));
+
+// qo'lda tuzishda tanlash tartibi bo'yicha juftliklar ko'rinishi
+function preview(){
+  const names = [...selected].map(nameOf);
+  if (names.length < 2) return "";
+  let size = 2; while (size < names.length) size *= 2;
+  const paired = names.length - (size - names.length);
+  let lines = [];
+  for (let i = 0; i < paired; i += 2) lines.push(`${i / 2 + 1}) ${esc(names[i])} — ${esc(names[i + 1])}`);
+  lines = lines.concat(names.slice(paired).map(n => `⏭ ${esc(n)} (raqibsiz)`));
+  return `<div class="card">${lines.join("<br>")}</div>`;
+}
+const picker = key => `<select data-f="${key}">${options(Number(form[key]) || null)}</select>`;
+
+// durang turnir o'yini uchun penalti g'olibi
+function penaltyPicker(n1, n2){
+  return `<div class="hint">Durang bo'lsa, penaltida kim yutdi:</div><select data-f="pen"><option value="">—</option>
+    <option value="1" ${form.pen === "1" ? "selected" : ""}>${esc(n1)}</option>
+    <option value="2" ${form.pen === "2" ? "selected" : ""}>${esc(n2)}</option></select>`;
+}
+
+const adminViews = {
+  matches(){
+    const open = openMatches();
+    if (!open.length) return empty("O'ynaladigan o'yin yo'q");
+    return open.map(m => {
+      const id = `data-id="${m.id}"`, live = m.status === "live";
+      return `<div class="card ${live ? "live" : ""}"><div class="hint">${esc(m.tname)} · ${stage(m.round, m.rounds)}${m.time ? " · 🕒 " + m.time : ""}</div>
+        <div class="big">${live ? `${m.s1} : ${m.s2}` : "— : —"}</div>
+        <div class="row"><span class="name">${esc(m.p1)}</span><span class="name">${esc(m.p2)}</span></div>
+        ${live ? `<div class="btns">${btn("⚽ " + esc(m.p1), "goal", id + ' data-side="1"')}${btn("⚽ " + esc(m.p2), "goal", id + ' data-side="2"')}</div>
+          <div class="btns">${btn("↩️ Golni bekor qilish", "undo", id, "alt")}${btn("🏁 Tugatish", "finish", id, "red")}</div>`
+        : `<div class="btns">${btn("▶️ Boshlash", "start", id)}</div>`}
+        <div class="btns">${btn("🔢 Hisob yozib tugatish", "open_score", id, "alt")}</div>
+        ${editing === m.id ? scoreInputs() + penaltyPicker(m.p1, m.p2) + `<div class="btns">${btn("Saqlash va tugatish", "finish_score", id)}</div>` : ""}
+        ${editing === -m.id ? penaltyPicker(m.p1, m.p2) + `<div class="btns">${btn("Penalti bilan tugatish", "finish_pen", id, "red")}</div>` : ""}
+      </div>`;
+    }).join("");
+  },
+  players(){
+    return `<textarea data-f="names" rows="4" placeholder="Har bir ism yangi qatorda">${esc(form.names ?? "")}</textarea>
+      <div class="btns">${btn("➕ Qo'shish", "add_players")}</div>` +
+      activePlayers().map(p => `<div class="card row"><span class="name">${esc(p.name)}</span>
+        ${btn("🗑", "remove_player", `data-id="${p.id}"`, "alt")}</div>`).join("");
+  },
+  draw(){
+    const order = [...selected];
+    return `<div class="btns">${btn("🎲 Qur'a bilan", "mode_random", "", manual ? "alt" : "")}
+      ${btn("✍️ Qo'lda", "mode_manual", "", manual ? "" : "alt")}</div>
+      <p class="hint">${manual ? "Juftlik tartibida bosing: 1—2, 3—4, ... Ortib qolgan oxirgilari raqibsiz o'tadi." : "Qatnashchilarni belgilang."}</p>
+      <div class="btns">${btn("☑️ Hammasi", "all", "", "alt")}${btn("✖️ Tozalash", "none", "", "alt")}</div>` +
+      activePlayers().map(p => `<label class="card"><input type="checkbox" data-pick="${p.id}" ${selected.has(p.id) ? "checked" : ""}>
+        <span class="name">${manual && selected.has(p.id) ? order.indexOf(p.id) + 1 + ". " : ""}${esc(p.name)}</span></label>`).join("") +
+      (manual ? preview() : "") +
+      `<div class="btns">${btn(`${manual ? "✅ Turnirni tuzish" : "🎲 Qur'a tashlash"} (${selected.size})`, "draw")}</div>` +
+      activeTournaments().map(t => `<div class="card row"><span class="name">${esc(t.name)}</span>
+        ${btn("❌ Bekor qilish", "cancel_tournament", `data-id="${t.id}"`, "alt")}</div>`).join("");
+  },
+  results(){
+    const a = Number(form.a) || null, b = Number(form.b) || null;
+    let html = picker("a") + picker("b");
+    if (!a || !b) return html + empty("Ikki o'yinchini tanlang");
+    if (a === b) return html + empty("Ikki xil o'yinchi tanlang");
+    html += `<div class="card"><b>➕ Yangi natija</b><div class="hint">${esc(nameOf(a))} : ${esc(nameOf(b))}</div>
+      ${editing === "new" ? scoreInputs() + `<div class="btns">${btn("Saqlash", "add_result")}</div>`
+        : `<div class="btns">${btn("Hisob kiritish", "open_new", "", "alt")}</div>`}</div>`;
+    return html + D.played.filter(m => (m.a === a && m.b === b) || (m.a === b && m.b === a)).map(m => {
+      const n1 = nameOf(m.a), n2 = nameOf(m.b), id = `data-id="${m.id}"`;
+      return `<div class="card"><div><b>${esc(n1)} ${m.s1}:${m.s2} ${esc(n2)}</b></div>
+        <div class="hint">${esc(m.t)}${m.time ? " · 🕒 " + m.time : ""}</div>
+        <div class="btns">${btn("✏️ O'zgartirish", "open_edit", id, "alt")}${btn("🗑 O'chirish", "delete_result", id, "alt")}</div>
+        ${editing === m.id ? scoreInputs() + (m.manual ? "" : penaltyPicker(n1, n2)) +
+          `<div class="btns">${btn("Saqlash", "edit_result", id)}</div>` : ""}</div>`;
+    }).join("");
+  },
+  cups(){
+    return D.players.map(p => `<div class="card row"><span class="name">${esc(p.name)}</span>
+      <span>${btn("➖", "cup", `data-id="${p.id}" data-delta="-1"`, "alt")} <b>${D.cups.find(c => c.name === p.name)?.n ?? 0} 🏆</b>
+      ${btn("➕", "cup", `data-id="${p.id}" data-delta="1"`, "alt")}</span></div>`).join("") || empty("Hali o'yinchi yo'q");
+  },
+  settings(){
+    return `<div class="card">Foydalanuvchilarga xabar: <b>${D.notify ? "yoqiq 🔔" : "o'chiq 🔕"}</b>
+      <div class="btns">${btn(D.notify ? "O'chirish" : "Yoqish", "notify")}</div></div>`;
+  }
+};
+
+function ask(text){
+  return new Promise(done => tg?.isVersionAtLeast?.("6.2") ? tg.showConfirm(text, done) : done(confirm(text)));
+}
+function say(text){
+  tg?.isVersionAtLeast?.("6.2") ? tg.showAlert(text) : alert(text);
+}
+function readScore(){
+  const ok = v => /^\d{1,2}$/.test(v ?? "");
+  if (!ok(form.s1) || !ok(form.s2)) { say("Ikkala hisobni ham yozing"); return null; }
+  return {s1: Number(form.s1), s2: Number(form.s2),
+          pen: form.s1 === form.s2 && form.pen ? Number(form.pen) : null};
+}
+function open_(key, values = {}){
+  editing = key; delete form.s1; delete form.s2; delete form.pen;
+  Object.assign(form, values); render();
+}
+
+async function send(body){
+  busy = true; render();
+  let ok = false;
+  try {
+    const r = await fetch("/api/admin", {method:"POST",
+      headers:{"Content-Type":"application/json", "X-Init-Data": tg?.initData ?? ""}, body: JSON.stringify(body)});
+    const res = await r.json();
+    ok = r.ok;
+    if (!ok) say(res.error);
+    else if (body.action === "add_players") say(res.message);
+  } catch (e) {
+    say("Javob kelmadi. Qayta bosishdan oldin natijani tekshiring");
+  }
+  last = ""; await load();
+  busy = false; render();
+  return ok;
+}
+
+async function act(el){
+  const name = el.dataset.act, id = Number(el.dataset.id) || null;
+  const match = openMatches().find(m => m.id === id);
+  const done = async body => { if (await send(body)) { editing = null; render(); } };
+
+  if (name === "open_score") return open_(id);
+  if (name === "open_new") return open_("new");
+  if (name === "open_edit") {
+    const m = D.played.find(x => x.id === id);
+    return open_(id, {s1: String(m.s1), s2: String(m.s2), pen: m.pen ? (m.w === m.a ? "1" : "2") : ""});
+  }
+  if (name === "all") { activePlayers().forEach(p => selected.add(p.id)); return render(); }
+  if (name === "mode_random" || name === "mode_manual") { manual = name === "mode_manual"; selected.clear(); return render(); }
+  if (name === "none") { selected.clear(); return render(); }
+
+  if (name === "start" || name === "undo") return done({action:name, id});
+  if (name === "goal") return done({action:name, id, side: Number(el.dataset.side)});
+  if (name === "finish") {
+    if (match.s1 === match.s2) return open_(-id);
+    if (await ask(`${match.p1} ${match.s1}:${match.s2} ${match.p2}. Tugatilsinmi?`)) await done({action:name, id});
+    return;
+  }
+  if (name === "finish_pen") {
+    if (!form.pen) return say("Penalti g'olibini tanlang");
+    return done({action:"finish", id, pen: Number(form.pen)});
+  }
+  if (name === "finish_score" || name === "edit_result" || name === "add_result") {
+    const score = readScore();
+    if (!score) return;
+    const target = name === "add_result" ? {a: Number(form.a), b: Number(form.b)} : {id};
+    return done({action:name, ...target, ...score});
+  }
+  if (name === "add_players") {
+    if (await send({action:name, names: form.names ?? ""})) { form.names = ""; render(); }
+    return;
+  }
+  if (name === "remove_player") {
+    if (await ask(`${nameOf(id)} o'chirilsinmi?`)) await done({action:name, id});
+    return;
+  }
+  if (name === "delete_result") {
+    if (await ask("O'yin statistikadan o'chirilsinmi? Qaytarib bo'lmaydi.")) await done({action:name, id});
+    return;
+  }
+  if (name === "cancel_tournament") {
+    if (await ask(`Turnir #${id} bekor qilinsinmi?`)) await done({action:name, id});
+    return;
+  }
+  if (name === "draw") {
+    const active = new Set(activePlayers().map(p => p.id));
+    const ids = [...selected].filter(i => active.has(i));  // tanlash tartibi saqlanadi
+    if (ids.length < 2) return say("Kamida 2 kishini belgilang");
+    if (await send({action:name, ids, manual})) { selected.clear(); tab = "bracket"; render(); }
+    return;
+  }
+  if (name === "cup") return done({action:name, id, delta: Number(el.dataset.delta)});
+  if (name === "notify") return done({action:name, on: !D.notify});
+}
+
+const views = {
+  admin(){
+    return `<div class="btns">` + Object.entries(SECTIONS).map(([k, t]) =>
+      `<button class="btn ${k === section ? "" : "alt"}" data-section="${k}">${t}</button>`).join("") +
+      `</div>` + adminViews[section]();
+  },
+  bracket(){
+    if (!D.tournaments.length) return empty("Hali turnir yo'q");
+    return D.tournaments.map(t => {
+      const live = t.status === "active" ? t.matches.filter(m => m.status === "live") : [];
+      const rounds = [...new Set(t.matches.map(m => m.round))];
+      return `<h2>${esc(t.name)}</h2>` +
+        live.map(m => `<div class="card live"><div class="hint">🔴 Jonli · 🕒 ${m.time}</div>
+          <div class="big">${m.s1} : ${m.s2}</div>
+          <div class="row"><span class="name">${esc(m.p1)}</span><span class="name">${esc(m.p2)}</span></div>
+          <div class="hint">${m.goals.map(g => "⚽ " + esc(g)).join(", ")}</div></div>`).join("") +
+        `<div class="bracket">` + rounds.map(r => {
+          const ms = t.matches.filter(m => m.round === r);
+          return `<div class="col"><h3>${stage(r, ms[0].rounds)}</h3>${ms.map(matchCard).join("")}</div>`;
+        }).join("") + `</div>`;
+    }).join("");
+  },
+  cups(){ return table(D.cups, "🏆"); },
+  goals(){
+    return table(D.players.map(p => ({name:p.name, n:statsOf(p.id).gf}))
+      .filter(r => r.n > 0).sort((x, y) => y.n - x.n || x.name.localeCompare(y.name)), "⚽");
+  },
+  h2h(){
+    const {a, b} = pick;
+    let html = `<select data-k="a">${options(a)}</select><select data-k="b">${options(b)}</select>`;
+    if (!a || !b) return html;
+    if (a === b) return html + empty("Ikki xil o'yinchi tanlang");
+    const games = D.played.filter(m => (m.a === a && m.b === b) || (m.a === b && m.b === a));
+    if (!games.length) return html + empty("Ular hali o'ynamagan");
+    let wa = 0, wb = 0, ga = 0, gb = 0;
+    const history = games.map(m => {
+      const [x, y] = m.a === a ? [m.s1, m.s2] : [m.s2, m.s1];
+      ga += x; gb += y; if (m.w === a) wa++; if (m.w === b) wb++;
+      return `<div class="card row"><span class="name hint">${esc(m.t)}${m.time ? "<br>🕒 " + m.time : ""}</span>
+        <b>${x}:${y}${m.pen ? ` (pen. ${esc(nameOf(m.w))})` : ""}</b></div>`;
+    });
+    return html + `<div class="card"><div class="big">${wa} : ${wb}</div>
+      <div class="row"><span class="name">${esc(nameOf(a))}</span><span class="name">${esc(nameOf(b))}</span></div>
+      <div class="hint">O'yinlar: ${games.length} · Durang: ${games.length - wa - wb} · Gollar: ${ga}:${gb}</div></div>`
+      + history.join("");
+  },
+  player(){
+    const id = pick.p;
+    let html = `<select data-k="p">${options(id)}</select>`;
+    if (!id) return html;
+    const s = statsOf(id), cups = D.cups.find(c => c.name === nameOf(id))?.n ?? 0;
+    return html + [["🏆 Kuboklar", cups], ["🎮 O'yinlar", s.games], ["✅ G'alaba", s.wins], ["➖ Durang", s.draws],
+      ["❌ Mag'lubiyat", s.losses], ["⚽ Urgan gollari", s.gf], ["🥅 O'tkazib yuborgani", s.ga]]
+      .map(([k, n]) => `<div class="card row"><span>${k}</span><b>${n}</b></div>`).join("");
+  }
+};
+
+function render(){
+  const tabs = D?.admin ? {...TABS, admin:"⚙️ Admin"} : TABS;
+  $("nav").innerHTML = Object.entries(tabs).map(([k, t]) =>
+    `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${t}</button>`).join("");
+  if (!D) return;
+  const scroll = [...document.querySelectorAll(".bracket")].map(e => e.scrollLeft);
+  $("main").innerHTML = views[tab]();
+  document.querySelectorAll(".bracket").forEach((e, i) => e.scrollLeft = scroll[i] ?? 0);
+}
+$("nav").onclick = e => { const k = e.target.dataset.tab; if (k) { tab = k; render(); } };
+$("main").onclick = e => {
+  const s = e.target.closest("[data-section]");
+  if (s) { section = s.dataset.section; editing = null; form = {}; return render(); }
+  const el = e.target.closest("[data-act]");
+  if (el && !busy) act(el);
+};
+// yozilgan matn qayta chizishda yo'qolmasligi uchun saqlab boriladi
+$("main").oninput = e => { if (e.target.dataset.f) form[e.target.dataset.f] = e.target.value; };
+$("main").onchange = e => {
+  const d = e.target.dataset;
+  if (d.k) { pick[d.k] = Number(e.target.value) || null; render(); }
+  else if (d.pick) { e.target.checked ? selected.add(Number(d.pick)) : selected.delete(Number(d.pick)); render(); }
+  else if (d.f === "a" || d.f === "b") { form[d.f] = e.target.value; editing = null; render(); }
+};
+
+let last = "";
+async function load(){
+  try {
+    const r = await fetch("/api/data", {headers:{"X-Init-Data": tg?.initData ?? ""}});
+    if (r.status === 401) { $("main").innerHTML = empty("Sahifani Telegram bot ichidan oching"); return; }
+    if (!r.ok) throw new Error(r.status);
+    const text = await r.text();
+    // o'zgarish bo'lmasa qayta chizilmaydi, ochiq ro'yxat yopilib qolmaydi
+    const typing = ["INPUT","TEXTAREA","SELECT"].includes(document.activeElement?.tagName) && tab === "admin";
+    if (text !== last) { D = JSON.parse(text); if (!typing || last === "") render(); last = text; }
+  } catch (e) {
+    if (!D) $("main").innerHTML = empty("Yuklab bo'lmadi, qayta urinilmoqda…");
+  }
+}
+render(); load();
+setInterval(() => { if (!document.hidden) load(); }, 10000);
+</script>
+</body>
+</html>
