@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Turnir</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#0f1720);--card:var(--tg-theme-secondary-bg-color,#1a2532);
+--text:var(--tg-theme-text-color,#eef3f8);--hint:var(--tg-theme-hint-color,#8a9bad);
+--accent:var(--tg-theme-button-color,#2ea6ff);--on:var(--tg-theme-button-text-color,#fff)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font:15px/1.4 system-ui,sans-serif;padding-bottom:24px}
+nav{position:sticky;top:0;display:flex;gap:6px;overflow-x:auto;padding:10px;background:var(--bg)}
+nav button{flex:none;border:0;border-radius:18px;padding:8px 14px;background:var(--card);color:var(--text);font:inherit}
+nav button.on{background:var(--accent);color:var(--on)}
+main{padding:0 12px}
+h2{font-size:18px;margin:8px 0 12px}
+h3{font-size:12px;color:var(--hint);text-transform:uppercase;margin:0 0 8px}
+.card{background:var(--card);border-radius:12px;padding:10px 12px;margin-bottom:8px}
+.row{display:flex;justify-content:space-between;gap:10px;padding:2px 0}
+.card.row{padding:10px 12px}
+.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.win{font-weight:700}
+.hint{color:var(--hint);font-size:13px}
+.live{border:1px solid #ff4d4f}
+.bracket{display:flex;gap:10px;overflow-x:auto;padding-bottom:8px}
+.col{flex:0 0 190px;display:flex;flex-direction:column;justify-content:space-around}
+select{width:100%;padding:10px;border-radius:10px;border:0;background:var(--card);color:var(--text);font:inherit;margin-bottom:8px}
+.big{text-align:center;font-size:28px;font-weight:700}
+</style>
+</head>
+<body>
+<nav id="nav"></nav>
+<main id="main"><p class="hint">Yuklanmoqda…</p></main>
+<script>
+const tg = window.Telegram?.WebApp;
+tg?.ready(); tg?.expand();
+const TABS = {bracket:"📋 Jadval", cups:"🏆 Kuboklar", goals:"⚽ To'purarlar", h2h:"🤝 O'zaro", player:"👤 O'yinchi"};
+let D = null, tab = "bracket", pick = {a:null, b:null, p:null};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const empty = t => `<p class="hint">${t}</p>`;
+const nameOf = id => D.players.find(p => p.id === id)?.name ?? "?";
+
+function stage(r, total){
+  const left = total - r;
+  return ["Final","Yarim final","Chorak final"][left] ?? `1/${2 ** left} final`;
+}
+function matchCard(m){
+  const started = m.status === "live" || m.status === "finished";
+  const line = (n, s, side) => `<div class="row ${m.winner === side ? "win" : ""}">
+    <span class="name">${n ? esc(n) : "❔"}</span><span>${started ? s : ""}</span></div>`;
+  if (m.status === "bye") return `<div class="card">${line(m.p1, 0, 1)}<div class="hint">raqibsiz o'tdi</div></div>`;
+  return `<div class="card ${m.status === "live" ? "live" : ""}">${line(m.p1, m.s1, 1)}${line(m.p2, m.s2, 2)}
+    ${m.status === "live" ? '<div class="hint">🔴 jonli</div>' : ""}
+    ${m.pen ? '<div class="hint">penalti</div>' : ""}</div>`;
+}
+function table(rows, icon){
+  return rows.length ? rows.map((r, i) => `<div class="card row"><span class="name">${i + 1}. ${esc(r.name)}</span>
+    <b>${r.n} ${icon}</b></div>`).join("") : empty("Hali ma'lumot yo'q");
+}
+function options(selected){
+  return `<option value="">— o'yinchini tanlang —</option>` + D.players.map(p =>
+    `<option value="${p.id}" ${p.id === selected ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+}
+function statsOf(id){
+  const s = {games:0, wins:0, draws:0, losses:0, gf:0, ga:0};
+  for (const m of D.played) {
+    if (m.a !== id && m.b !== id) continue;
+    s.games++;
+    m.w === null ? s.draws++ : m.w === id ? s.wins++ : s.losses++;
+    s.gf += m.a === id ? m.s1 : m.s2;
+    s.ga += m.a === id ? m.s2 : m.s1;
+  }
+  return s;
+}
+
+const views = {
+  bracket(){
+    const t = D.tournament;
+    if (!t) return empty("Hali turnir yo'q");
+    const live = t.status === "active" ? t.matches.filter(m => m.status === "live") : [];
+    const rounds = [...new Set(t.matches.map(m => m.round))];
+    return `<h2>${esc(t.name)}</h2>` +
+      live.map(m => `<div class="card live"><div class="hint">🔴 Jonli</div>
+        <div class="big">${m.s1} : ${m.s2}</div>
+        <div class="row"><span class="name">${esc(m.p1)}</span><span class="name">${esc(m.p2)}</span></div>
+        <div class="hint">${m.goals.map(g => "⚽ " + esc(g)).join(", ")}</div></div>`).join("") +
+      `<div class="bracket">` + rounds.map(r => {
+        const ms = t.matches.filter(m => m.round === r);
+        return `<div class="col"><h3>${stage(r, ms[0].rounds)}</h3>${ms.map(matchCard).join("")}</div>`;
+      }).join("") + `</div>`;
+  },
+  cups(){ return table(D.cups, "🏆"); },
+  goals(){
+    return table(D.players.map(p => ({name:p.name, n:statsOf(p.id).gf}))
+      .filter(r => r.n > 0).sort((x, y) => y.n - x.n || x.name.localeCompare(y.name)), "⚽");
+  },
+  h2h(){
+    const {a, b} = pick;
+    let html = `<select data-k="a">${options(a)}</select><select data-k="b">${options(b)}</select>`;
+    if (!a || !b) return html;
+    if (a === b) return html + empty("Ikki xil o'yinchi tanlang");
+    const games = D.played.filter(m => (m.a === a && m.b === b) || (m.a === b && m.b === a));
+    if (!games.length) return html + empty("Ular hali o'ynamagan");
+    let wa = 0, wb = 0, ga = 0, gb = 0;
+    const history = games.map(m => {
+      const [x, y] = m.a === a ? [m.s1, m.s2] : [m.s2, m.s1];
+      ga += x; gb += y; if (m.w === a) wa++; if (m.w === b) wb++;
+      return `<div class="card row"><span class="name hint">${esc(m.t)}</span>
+        <b>${x}:${y}${m.pen ? ` (pen. ${esc(nameOf(m.w))})` : ""}</b></div>`;
+    });
+    return html + `<div class="card"><div class="big">${wa} : ${wb}</div>
+      <div class="row"><span class="name">${esc(nameOf(a))}</span><span class="name">${esc(nameOf(b))}</span></div>
+      <div class="hint">O'yinlar: ${games.length} · Durang: ${games.length - wa - wb} · Gollar: ${ga}:${gb}</div></div>`
+      + history.join("");
+  },
+  player(){
+    const id = pick.p;
+    let html = `<select data-k="p">${options(id)}</select>`;
+    if (!id) return html;
+    const s = statsOf(id), cups = D.cups.find(c => c.name === nameOf(id))?.n ?? 0;
+    return html + [["🏆 Kuboklar", cups], ["🎮 O'yinlar", s.games], ["✅ G'alaba", s.wins], ["➖ Durang", s.draws],
+      ["❌ Mag'lubiyat", s.losses], ["⚽ Urgan gollari", s.gf], ["🥅 O'tkazib yuborgani", s.ga]]
+      .map(([k, n]) => `<div class="card row"><span>${k}</span><b>${n}</b></div>`).join("");
+  }
+};
+
+function render(){
+  $("nav").innerHTML = Object.entries(TABS).map(([k, t]) =>
+    `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${t}</button>`).join("");
+  if (!D) return;
+  const scroll = document.querySelector(".bracket")?.scrollLeft ?? 0;
+  $("main").innerHTML = views[tab]();
+  const el = document.querySelector(".bracket"); if (el) el.scrollLeft = scroll;
+}
+$("nav").onclick = e => { const k = e.target.dataset.tab; if (k) { tab = k; render(); } };
+$("main").onchange = e => { pick[e.target.dataset.k] = Number(e.target.value) || null; render(); };
+
+let last = "";
+async function load(){
+  try {
+    const r = await fetch("/api/data", {headers:{"X-Init-Data": tg?.initData ?? ""}});
+    if (r.status === 401) { $("main").innerHTML = empty("Sahifani Telegram bot ichidan oching"); return; }
+    if (!r.ok) throw new Error(r.status);
+    const text = await r.text();
+    // o'zgarish bo'lmasa qayta chizilmaydi, ochiq ro'yxat yopilib qolmaydi
+    if (text !== last) { last = text; D = JSON.parse(text); render(); }
+  } catch (e) {
+    if (!D) $("main").innerHTML = empty("Yuklab bo'lmadi, qayta urinilmoqda…");
+  }
+}
+render(); load();
+setInterval(() => { if (!document.hidden) load(); }, 10000);
+</script>
+</body>
+</html>
